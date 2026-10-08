@@ -11,6 +11,7 @@
  *     of the parameters into the space that we've been provided
  */
 void mobj_create(mobj_t *o, mobj_ops_t *ops) {
+    
 }
 
 /*
