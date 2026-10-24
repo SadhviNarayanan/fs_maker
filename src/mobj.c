@@ -54,7 +54,11 @@ void mobj_get_pframe(mobj_t *o, long pagenum, pframe_t **pfp) {
         spinlock_lock(&o->mo_mutex);
         read_disk_block(pagenum, *pfp->bytes);
         
-        list
+        list_link_init(*pfp->pf_link, *pfp);
+        list_insert_back(&o->mo_pframes, *pfp->pf_link);
+
+        *pfp->pf_pagenum = pagenum;
+        *pfp->pf_addr = *pfp; // TODO: come back
 
         spinlock_unlock(&o->mo_mutex);
     }
@@ -71,7 +75,54 @@ void mobj_get_pframe(mobj_t *o, long pagenum, pframe_t **pfp) {
  *   - save what we read to buf
  */
 long mobj_read(mobj_t *o, long pos, long len, char *buf) {
-    return -1;
+    
+    pframe_t *pfp;
+    *pfp = NULL;
+    mobj_get_pframe(o, pos / FRAME_LEN, &pfp);
+
+    // (pos % 4096 + len + (4096-1)) / 4096
+    int num_frames = (pos % FRAME_LEN + len + (FRAME_LEN - 1)) / FRAME_LEN;
+
+    // POS / FRAME_LEN gives us page frame num to start at in mobj page frame list
+    int start_frame = pos / FRAME_LEN;
+
+    // loop until the formula abova (line 85)
+
+    // each time we translate from pframe to buf all of pframes buf except first and last (which may be partial reads)
+        // on the first - FRAME_LEN - (pos % FRAME_LEN)
+        // on the last - 
+    for (int i = 0; i < num_frames; ++i) {
+        mobj_get_pframe(o, start_frame + i, &pfp);
+        if (pfp == NULL) {
+            return -1;
+        }
+        if (i == 0) {
+            // first frame
+            int first_frame_offset = pos % FRAME_LEN;
+            int first_frame_bytes;
+            if (first_frame_offset + len < FRAME_LEN) {
+                first_frame_bytes = first_frame_offset + len;
+            } else {
+                first_frame_bytes = FRAME_LEN;
+            }
+            for (int j = first_frame_offset; j < first_frame_bytes; ++j) {
+                buf[j] = pfp->bytes[j];
+            }
+        } else if (i == num_frames - 1) {
+            // last frame
+            int last_frame_bytes = (len - (4096 - (pos % FRAME_LEN))) % FRAME_LEN; // total_bytes_to_read - how much we read in first frame
+            for (int j = 0; j < last_frame_bytes; ++j) {
+                buf[j] = pfp->bytes[j];
+            }
+        } else {
+            // middle frames
+            for (int j = 0; j < FRAME_LEN; ++j) {
+                buf[j] = pfp->bytes[j];
+            }
+        }
+    }
+
+    return len;
 }
 
 /*
@@ -84,7 +135,10 @@ long mobj_read(mobj_t *o, long pos, long len, char *buf) {
  *   - save what we read to buf
  */
 long mobj_write(mobj_t *o, long pos, long len, const char *buf) {
-    return -1;
+    int offset = pos % FRAME_LEN;
+    int max_ind = min(len + offset, FRAME_LEN); // the index that we read up till in block
+    o->mo_ops.write_pframe(o, pos / FRAME_LEN, buf); // write to disk
+    return max_ind - offset;
 }
 
 /*
