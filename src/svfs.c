@@ -35,6 +35,12 @@ static vnode_ops_t svfs_file_vops = {.read = svfs_read,
  *     and the fs_t struct!
  */
 void svfs_init() {
+    svfs_super_t *super = (svfs_super_t *) kmalloc(sizeof(svfs_super_t));
+
+    super->svs_magic = SV_MAGIC_NO;
+    super->svs_free_inode = &disk[1];
+
+    // svfs *svfs = (svfs_t *) kmalloc(sizeof(svfs_t));
 }
 
 /*
