@@ -1,16 +1,3 @@
-// Tests for the whole file system (see instructions section 6).
-//
-// Each command mounts the file system and then uses it through the vnode
-// operations, the same way the kernel would. They are separate commands so the
-// persistence test can run in two steps: one run writes a file and exits, and a
-// second run starts fresh and reads it back from disk.
-//
-//   import  <hostfile> <fsname>    copy a file from the computer into the fs
-//   export  <fsname>   <hostfile>  copy a file from the fs out to the computer
-//   pwrite  <fsname>   <text>      create a file, write text, flush, then exit
-//   pread   <fsname>   <text>      mount again and check the text is still there
-//   dirtest <name>                 make a directory and check it has . and ..
-
 #include <stdio.h>
 #include <string.h>
 
