@@ -263,16 +263,15 @@ long svfs_find_dirent(svfs_node_t *dir, const char *name, long namelen,
             ent->vnode.vn_len = ent->inode.svi_un.svi_size;
 
             // Our inodes have no mode field, so we tell a directory apart by its
-            // first dirent: a directory always starts with ".", whose d_ino is an
-            // inode number.
+            // first dirent: every directory starts with a "." entry that refers
+            // to the directory itself.
             ent->vnode.vn_mode = REGULAR;
             long first_blk = ent->inode.svi_direct_blocks[0];
             if (first_blk != -1) {
                 read_disk_block(first_blk, block);
-                long d_ino = ((dirent_t *) block)->d_ino;
-                long lo = svfs.svfs_super.svs_root_inode;
-                long hi = lo + svfs.svfs_super.svs_num_inodes;
-                if (d_ino >= lo && d_ino < hi) {
+                dirent_t *first = (dirent_t *) block;
+                if (first->d_ino == ent->inode.svi_number &&
+                    first->d_name[0] == '.' && first->d_name[1] == '\0') {
                     ent->vnode.vn_mode = DIRECTORY;
                 }
             }
