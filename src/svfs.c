@@ -1,6 +1,8 @@
 #include "svfs.h"
 
 #include "dirent.h"
+#include "slab_allocator.h"
+#include "sys/disk/disk.h"
 
 fs_ops_t svfs_fsops = { .fs_init = svfs_init,
                         .read_vnode = svfs_read_vnode};
@@ -25,6 +27,12 @@ static vnode_ops_t svfs_file_vops = {.read = svfs_read,
                                      .write_pframe = svfs_write_pframe,
                                      .flush_pframe = NULL};
 
+// mobj -> vnode -> svfs: vnode.c's handlers forward to vn_ops
+static mobj_ops_t svfs_mobj_ops = {.read_pframe = vnode_read_pframe,
+                                   .write_pframe = vnode_write_pframe,
+                                   .flush_pframe = vnode_flush_pframe};
+
+svfs_t svfs; // the one svfs instance (super block + lock), filled in by svfs_init
 
 /*
  * TODO: implement me!
@@ -39,40 +47,39 @@ void svfs_init() {
     // intiialize the main highest level file system struct
     fs_t *fs = &vfs_root_fs;
 
-    // initialized the entire svfs file system struct in memory (child filesystems)
-    slab_allocator_t svfs_slab_allocator;
-    slab_allocator_init(&svfs_slab_allocator, sizeof(svfs_t));
-    svfs_t *svfs = (svfs_t *) slab_obj_alloc(&svfs_slab_allocator);
-
     // mounting our superblock node from disk into the svfs_t struct (realized in memory)
     // initialize the svfs_t struct
     // start with super block
     char *block = (char *) page_alloc_n(1); // we only have 1 super block
-    read_disk_blocks(SV_SUPER_BLOCK, block);
-    svfs->svfs_super = *(svfs_super_t *) block; // copy the super block (its contents) into the svfs_t struct
+    read_disk_block(SV_SUPER_BLOCK, block);
+    svfs.svfs_super = *(svfs_super_t *) block; // copy the super block (its contents) into the svfs_t struct
+    if (svfs_check_super(&svfs.svfs_super) != 0) {
+        return; // not a svfs disk
+    }
 
-    spinlock_init(&svfs->svfs_mutex);
+    spinlock_init(&svfs.svfs_mutex);
 
     // point back to the parent file system
-    svfs->svfs_fs = fs;
+    svfs.svfs_fs = fs;
 
     // we just have one baby file system, so only one set of ops for our entire big file system
-    fs->ops = &svfs_fsops;
+    fs->fs_ops = &svfs_fsops;
 
     // initialize the slab allocator for the root vnode (the root vnode lives in svfs --> it corresponds to the baby file systems)
-    slab_allocator_t svfs_vnode_allocator;
+    static slab_allocator_t svfs_vnode_allocator; // static: fs keeps a pointer to it after we return
     fs->vnode_allocator = &svfs_vnode_allocator; // because we only have one baby file system in our parent file system, they share the allocator
     // this function only sets the size
     slab_allocator_init(fs->vnode_allocator, sizeof(svfs_node_t)); // allocator for svfs_node which has the vnode to inode mapping
 
     // have to actually allocate the root node in memory in the svfs system
-    svfs_node_t *root_node = (svfs_node_t *) slab_obj_alloc(&svfs_vnode_allocator);
+    svfs_node_t *root_node = (svfs_node_t *) slab_obj_alloc(svfs_vnode_allocator);
     // initialize the svfs vnode
-    root_node->vnode.vn_ops = &svfs_fsops; // TODO: check if this is correct
-    root_node->inode.svi_number = svfs->svfs_super.svs_root_inode;
+    root_node->vnode.vn_ops = &svfs_dir_vops; // root is a directory
+    root_node->inode.svi_number = svfs.svfs_super.svs_root_inode;
     root_node->dirtied_inode = 0;
-    root_node->vn_fs = fs;
+    root_node->vnode.vn_fs = fs;
     root_node->vnode.vn_mode = DIRECTORY; // root is a directory
+    svfs_read_vnode(fs, &root_node->vnode); // pull the root inode off disk (size, blocks, mobj)
     fs->fs_root = &root_node->vnode;
 
     // add the root vnode to the list of vnodes in the virtual file system
@@ -107,7 +114,7 @@ void svfs_read_vnode(fs_t *fs, vnode_t *vn) {
 
     vn->vn_fs = fs;
 
-    mobj_create(&vn->vn_mobj, &svfs_fsops);
+    mobj_create(&vn->vn_mobj, &svfs_mobj_ops);
     vn->vn_mobj.parent = vn;
 
     vn->vn_len = svfs_node->inode.svi_un.svi_size;
@@ -178,8 +185,11 @@ long svfs_alloc_inode(svfs_t *svfs) {
     inode-> svi_count = 1; // we are allocating it, so count is 1
     svfs->svfs_super.svs_free_inode = inode->svi_un.svi_next_free; 
     inode-> svi_un.svi_size = 0; // new file, so size is 0
-    
-    
+
+    // persist the new free inode head, or the next run hands this inode out again
+    *(svfs_super_t *) buf = svfs->svfs_super;
+    write_disk_block(SV_SUPER_BLOCK, buf);
+
     spinlock_unlock(&svfs->svfs_mutex);
     return inode_number;
 }
@@ -254,8 +264,8 @@ long svfs_find_dirent(svfs_node_t *dir, const char *name, long namelen,
             if (first_blk != -1) {
                 read_disk_block(first_blk, block);
                 long d_ino = ((dirent_t *) block)->d_ino;
-                long lo = svfs_root->svfs_super.svs_root_inode;
-                long hi = lo + svfs_root->svfs_super.svs_num_inodes;
+                long lo = svfs.svfs_super.svs_root_inode;
+                long hi = lo + svfs.svfs_super.svs_num_inodes;
                 if (d_ino >= lo && d_ino < hi) {
                     ent->vnode.vn_mode = DIRECTORY;
                 }
@@ -289,6 +299,9 @@ long svfs_find_dirent(svfs_node_t *dir, const char *name, long namelen,
  */
  // when we need to check anything in cache, we have to go to mobj read
 long svfs_read(vnode_t *vn, long pos, char *buf, long len) {
+    if (pos < 0 || pos + len > vn->vn_len) {
+        return -1; // past end of file, those blocks don't belong to us
+    }
     mobj_t *mobj = &vn->vn_mobj;
     long num = mobj_read(mobj, pos, len, buf);
     if (num != len) {
@@ -310,6 +323,93 @@ long svfs_read(vnode_t *vn, long pos, char *buf, long len) {
  *   - where should we put the data relative to the vnode?
  */
 long svfs_write(vnode_t *vn, long pos, const char *buf, long len) {
+    svfs_node_t *node = (svfs_node_t *) vn;
+
+    // blocks this write touches: first_blk up to (not including) last_blk
+    long first_blk = pos / SV_BLOCK_SIZE;
+    long last_blk = (pos + len + SV_BLOCK_SIZE - 1) / SV_BLOCK_SIZE; // round up
+    long len_list = SV_BLOCK_SIZE / sizeof(long); // block numbers per indirect block
+    if (pos < 0 || last_blk > SV_NDIRECT_BLKS + len_list) {
+        return -1; // past 28 direct + 512 indirect blocks
+    }
+
+    for (long b = first_blk; b < last_blk; b++) {
+        // slot = where block b's number lives
+        char ind[SV_BLOCK_SIZE];
+        long *slot;
+        if (b < SV_NDIRECT_BLKS) {
+            slot = &node->inode.svi_direct_blocks[b];
+        } else if (node->inode.svi_indirect_block == -1) {
+            slot = &node->inode.svi_indirect_block; // need the indirect block first
+        } else {
+            read_disk_block(node->inode.svi_indirect_block, ind);
+            slot = &((long *) ind)[b - SV_NDIRECT_BLKS];
+        }
+        if (*slot != -1) {
+            continue; // already have it
+        }
+
+        // take a free block: super block slots first, then the list block
+        spinlock_lock(&svfs.svfs_mutex);
+        long *free_blocks = svfs.svfs_super.svs_free_blocks;
+        long nb = -1;
+        for (int j = 0; j < SV_NFBLKS_PER_NODE - 1 && nb == -1; j++) {
+            if (free_blocks[j] != -1) {
+                nb = free_blocks[j];
+                free_blocks[j] = -1;
+            }
+        }
+        long list_blk = free_blocks[SV_NFBLKS_PER_NODE - 1];
+        if (nb == -1 && list_blk != -1) {
+            char list_buf[SV_BLOCK_SIZE];
+            read_disk_block(list_blk, list_buf);
+            long *list = (long *) list_buf;
+            long end = 0;
+            while (list[end] != -1) end++;
+            if (end > 0) {
+                nb = list[end - 1];
+                list[end - 1] = -1;
+                write_disk_block(list_blk, list_buf);
+            } else {
+                nb = list_blk; // list empty: hand out the list block itself
+                free_blocks[SV_NFBLKS_PER_NODE - 1] = -1;
+            }
+        }
+        if (nb != -1) {
+            svfs.svfs_super.svs_nfree--;
+            char super_buf[SV_BLOCK_SIZE] = {0};
+            *(svfs_super_t *) super_buf = svfs.svfs_super;
+            write_disk_block(SV_SUPER_BLOCK, super_buf);
+        }
+        spinlock_unlock(&svfs.svfs_mutex);
+        if (nb == -1) {
+            return -1; // disk full
+        }
+
+        *slot = nb;
+        if (slot == &node->inode.svi_indirect_block) {
+            // fresh indirect block: no entries yet, then redo block b
+            for (long k = 0; k < len_list; k++) ((long *) ind)[k] = -1;
+            write_disk_block(nb, ind);
+            b--;
+        } else if (b >= SV_NDIRECT_BLKS) {
+            write_disk_block(node->inode.svi_indirect_block, ind);
+        }
+    }
+
+    // writing past the end grows the file
+    if (pos + len > node->inode.svi_un.svi_size) {
+        node->inode.svi_un.svi_size = pos + len; // on-disk size
+        vn->vn_len = pos + len;                  // in-memory size (svfs_read checks this)
+    }
+
+    // save the inode (new blocks / size) to its block on disk
+    char inode_buf[SV_BLOCK_SIZE] = {0};
+    *(svfs_inode_t *) inode_buf = node->inode;
+    write_disk_block(node->inode.svi_number, inode_buf); // inode number == its block
+
+    // the bytes themselves go into the cached pframes; write_pframe puts them on disk at flush
+
     mobj_t *mobj = &vn->vn_mobj;
     long num = mobj_write(mobj, pos, len, buf);
     // if we get -1, then we need to write to the disk through write_disk_block
@@ -335,7 +435,7 @@ long svfs_write(vnode_t *vn, long pos, const char *buf, long len) {
  */
 long svfs_mknod(vnode_t *dir, const char *name, long namelen, vnode_t **out) {
     // get first free data block
-    vfs_node_t *d = (svfs_node_t *) dir;
+    svfs_node_t *d = (svfs_node_t *) dir;
     fs_t *fs = dir->vn_fs;
     svfs_node_t tmp;
 
@@ -351,11 +451,14 @@ long svfs_mknod(vnode_t *dir, const char *name, long namelen, vnode_t **out) {
     node->inode.svi_un.svi_size = 0;
     node->inode.svi_number = ino;
     node->inode.svi_count = 1;
-    node->inode.svi_type = 0;                    // regular file
     for (int i = 0; i < SV_NDIRECT_BLKS; i++) node->inode.svi_direct_blocks[i] = -1;
     node->inode.svi_indirect_block = -1;
     node->dirtied_inode = 0;
-    svfs_write_inode(&node->inode);
+
+    // save the new inode to its block on disk
+    char inode_buf[SV_BLOCK_SIZE] = {0};
+    *(svfs_inode_t *) inode_buf = node->inode;
+    write_disk_block(ino, inode_buf); // inode number == its block
 
     /* 4. vnode */
     node->vnode.vn_fs = fs;
@@ -367,14 +470,47 @@ long svfs_mknod(vnode_t *dir, const char *name, long namelen, vnode_t **out) {
 
     /* 5. append dirent to dir */
     long i   = d->inode.svi_un.svi_size / sizeof(dirent_t);   // next slot
-    long blk = i / DIRENTS_PER_BLOCK;
-    long off = (i % DIRENTS_PER_BLOCK) * sizeof(dirent_t);
+    long blk = i / SV_DIRENTS_PER_BLOCK;
+    long off = (i % SV_DIRENTS_PER_BLOCK) * sizeof(dirent_t);
     if (blk >= SV_NDIRECT_BLKS) return -1;
 
     char buf[SV_BLOCK_SIZE] = {0};
     if (off == 0) {                              // dir block full -> new block
-        long nb = svfs_alloc_block();
-        if (nb == -1) return -1;
+        // take a free block: super block slots first, then the list block
+        spinlock_lock(&svfs.svfs_mutex);
+        long *free_blocks = svfs.svfs_super.svs_free_blocks;
+        long nb = -1;
+        for (int j = 0; j < SV_NFBLKS_PER_NODE - 1 && nb == -1; j++) {
+            if (free_blocks[j] != -1) {
+                nb = free_blocks[j];
+                free_blocks[j] = -1;
+            }
+        }
+        long list_blk = free_blocks[SV_NFBLKS_PER_NODE - 1];
+        if (nb == -1 && list_blk != -1) {
+            char list_buf[SV_BLOCK_SIZE];
+            read_disk_block(list_blk, list_buf);
+            long *list = (long *) list_buf;
+            long end = 0;
+            while (list[end] != -1) end++;
+            if (end > 0) {
+                nb = list[end - 1];
+                list[end - 1] = -1;
+                write_disk_block(list_blk, list_buf);
+            } else {
+                nb = list_blk; // list empty: hand out the list block itself
+                free_blocks[SV_NFBLKS_PER_NODE - 1] = -1;
+            }
+        }
+        if (nb != -1) {
+            svfs.svfs_super.svs_nfree--;
+            char super_buf[SV_BLOCK_SIZE] = {0};
+            *(svfs_super_t *) super_buf = svfs.svfs_super;
+            write_disk_block(SV_SUPER_BLOCK, super_buf);
+        }
+        spinlock_unlock(&svfs.svfs_mutex);
+
+        if (nb == -1) return -1; // disk full
         d->inode.svi_direct_blocks[blk] = nb;
     } else {
         read_disk_block(d->inode.svi_direct_blocks[blk], buf);
@@ -391,7 +527,11 @@ long svfs_mknod(vnode_t *dir, const char *name, long namelen, vnode_t **out) {
 
     d->inode.svi_un.svi_size += sizeof(dirent_t);
     dir->vn_len = d->inode.svi_un.svi_size;
-    svfs_write_inode(&d->inode);
+
+    // dir grew (and maybe got a new block): save its inode to disk
+    char dir_inode_buf[SV_BLOCK_SIZE] = {0};
+    *(svfs_inode_t *) dir_inode_buf = d->inode;
+    write_disk_block(d->inode.svi_number, dir_inode_buf);
 
     /* 6. track + return */
     list_link_init(&node->vnode.vn_link, &node->vnode);
@@ -432,30 +572,119 @@ long svfs_mkdir(vnode_t *dir, const char *name, long namelen, vnode_t **out) {
     node->inode.svi_un.svi_size = 0;
     node->inode.svi_number = ino;
     node->inode.svi_count = 1;
-    node->inode.svi_type = 1;                    // directory
     for (int i = 0; i < SV_NDIRECT_BLKS; i++) node->inode.svi_direct_blocks[i] = -1;
     node->inode.svi_indirect_block = -1;
     node->dirtied_inode = 0;
-    svfs_write_inode(&node->inode);
+
+    // new dir needs its own block holding "." and ".." (spec 2.3):
+    // take a free block: super block slots first, then the list block
+    spinlock_lock(&svfs.svfs_mutex);
+    long *free_blocks = svfs.svfs_super.svs_free_blocks;
+    long dot_blk = -1;
+    for (int j = 0; j < SV_NFBLKS_PER_NODE - 1 && dot_blk == -1; j++) {
+        if (free_blocks[j] != -1) {
+            dot_blk = free_blocks[j];
+            free_blocks[j] = -1;
+        }
+    }
+    long list_blk = free_blocks[SV_NFBLKS_PER_NODE - 1];
+    if (dot_blk == -1 && list_blk != -1) {
+        char list_buf[SV_BLOCK_SIZE];
+        read_disk_block(list_blk, list_buf);
+        long *list = (long *) list_buf;
+        long end = 0;
+        while (list[end] != -1) end++;
+        if (end > 0) {
+            dot_blk = list[end - 1];
+            list[end - 1] = -1;
+            write_disk_block(list_blk, list_buf);
+        } else {
+            dot_blk = list_blk; // list empty: hand out the list block itself
+            free_blocks[SV_NFBLKS_PER_NODE - 1] = -1;
+        }
+    }
+    if (dot_blk != -1) {
+        svfs.svfs_super.svs_nfree--;
+        char super_buf[SV_BLOCK_SIZE] = {0};
+        *(svfs_super_t *) super_buf = svfs.svfs_super;
+        write_disk_block(SV_SUPER_BLOCK, super_buf);
+    }
+    spinlock_unlock(&svfs.svfs_mutex);
+
+    if (dot_blk == -1) return -1; // disk full
+
+    // write "." (this dir) and ".." (the parent) into the new block
+    char dot_buf[SV_BLOCK_SIZE] = {0};
+    dirent_t *dots = (dirent_t *) dot_buf;
+    dots[0].d_ino = ino;
+    dots[0].d_off = sizeof(dirent_t);
+    dots[0].d_name[0] = '.';
+    dots[0].d_name[1] = '\0';
+    dots[1].d_ino = d->inode.svi_number;
+    dots[1].d_off = 2 * sizeof(dirent_t);
+    dots[1].d_name[0] = '.';
+    dots[1].d_name[1] = '.';
+    dots[1].d_name[2] = '\0';
+    write_disk_block(dot_blk, dot_buf);
+
+    node->inode.svi_direct_blocks[0] = dot_blk;
+    node->inode.svi_un.svi_size = 2 * sizeof(dirent_t);
+
+    // save the new inode to its block on disk
+    char inode_buf[SV_BLOCK_SIZE] = {0};
+    *(svfs_inode_t *) inode_buf = node->inode;
+    write_disk_block(ino, inode_buf); // inode number == its block
 
     /* 4. vnode */
     node->vnode.vn_fs = fs;
     node->vnode.vn_ops = &svfs_dir_vops;
     node->vnode.vn_mode = DIRECTORY;
-    node->vnode.vn_len = 0;
+    node->vnode.vn_len = node->inode.svi_un.svi_size; // "." and ".."
     mobj_create(&node->vnode.vn_mobj, &svfs_mobj_ops);
     node->vnode.vn_mobj.parent = &node->vnode;
 
     /* 5. append dirent to dir */
     long i   = d->inode.svi_un.svi_size / sizeof(dirent_t);   // next slot
-    long blk = i / DIRENTS_PER_BLOCK;
-    long off = (i % DIRENTS_PER_BLOCK) * sizeof(dirent_t);
+    long blk = i / SV_DIRENTS_PER_BLOCK;
+    long off = (i % SV_DIRENTS_PER_BLOCK) * sizeof(dirent_t);
     if (blk >= SV_NDIRECT_BLKS) return -1;
 
     char buf[SV_BLOCK_SIZE] = {0};
     if (off == 0) {                              // dir block full -> new block
-        long nb = svfs_alloc_block();
-        if (nb == -1) return -1;
+        // take a free block: super block slots first, then the list block
+        spinlock_lock(&svfs.svfs_mutex);
+        long nb = -1;
+        for (int j = 0; j < SV_NFBLKS_PER_NODE - 1 && nb == -1; j++) {
+            if (free_blocks[j] != -1) {
+                nb = free_blocks[j];
+                free_blocks[j] = -1;
+            }
+        }
+        list_blk = free_blocks[SV_NFBLKS_PER_NODE - 1];
+        if (nb == -1 && list_blk != -1) {
+            char list_buf[SV_BLOCK_SIZE];
+            read_disk_block(list_blk, list_buf);
+            long *list = (long *) list_buf;
+            long end = 0;
+            while (list[end] != -1) end++;
+            if (end > 0) {
+                nb = list[end - 1];
+                list[end - 1] = -1;
+                write_disk_block(list_blk, list_buf);
+            } else {
+                nb = list_blk; // list empty: hand out the list block itself
+                free_blocks[SV_NFBLKS_PER_NODE - 1] = -1;
+            }
+        }
+        if (nb != -1) {
+            svfs.svfs_super.svs_nfree--;
+            char super_buf[SV_BLOCK_SIZE] = {0};
+            *(svfs_super_t *) super_buf = svfs.svfs_super;
+            write_disk_block(SV_SUPER_BLOCK, super_buf);
+        }
+        spinlock_unlock(&svfs.svfs_mutex);
+
+        if (nb == -1) return -1; // disk full
         d->inode.svi_direct_blocks[blk] = nb;
     } else {
         read_disk_block(d->inode.svi_direct_blocks[blk], buf);
@@ -472,7 +701,11 @@ long svfs_mkdir(vnode_t *dir, const char *name, long namelen, vnode_t **out) {
 
     d->inode.svi_un.svi_size += sizeof(dirent_t);
     dir->vn_len = d->inode.svi_un.svi_size;
-    svfs_write_inode(&d->inode);
+
+    // dir grew (and maybe got a new block): save its inode to disk
+    char dir_inode_buf[SV_BLOCK_SIZE] = {0};
+    *(svfs_inode_t *) dir_inode_buf = d->inode;
+    write_disk_block(d->inode.svi_number, dir_inode_buf);
 
     /* 6. track + return */
     list_link_init(&node->vnode.vn_link, &node->vnode);
@@ -507,9 +740,19 @@ long svfs_lookup(vnode_t *dir, const char *name, long namelen, vnode_t **out) {
         return -1;
     }
 
-    /* 4. track + return */
-    list_link_init(&node->vnode.vn_link, &node->vnode);
+    /* 4. track + return (reuse the vnode if this inode is already loaded,
+     *    otherwise two vnodes would disagree about size/blocks) */
     spinlock_lock(&fs->vnode_list_mutex);
+    for (list_link_t *l = fs->vnode_list.head; l != NULL; l = l->next) {
+        svfs_node_t *existing = (svfs_node_t *) l->parent;
+        if (existing->inode.svi_number == node->inode.svi_number) {
+            spinlock_unlock(&fs->vnode_list_mutex);
+            slab_obj_free(*fs->vnode_allocator, node);
+            *out = &existing->vnode;
+            return 0;
+        }
+    }
+    list_link_init(&node->vnode.vn_link, &node->vnode);
     list_insert_back(&fs->vnode_list, &node->vnode.vn_link);
     spinlock_unlock(&fs->vnode_list_mutex);
 
@@ -528,28 +771,32 @@ long svfs_lookup(vnode_t *dir, const char *name, long namelen, vnode_t **out) {
  *   - what happens if pos is not aligned to the dirent?
  */
 long svfs_readdir(vnode_t *vnode, long pos, dirent_t **d) {
-    (svfs_node_t *) super_node = (svfs_node_t *) vnode;
-    svfs_inode_t * inode = super_node->inode;
+    svfs_node_t *super_node = (svfs_node_t *) vnode;
+    svfs_inode_t * inode = &super_node->inode;
     int dirent_num = pos / sizeof(dirent_t);
     int block = dirent_num / SV_DIRENTS_PER_BLOCK; // which block are we in
-    
-    int offset = (pos % SV_DIRENTS_PER_BLOCK); 
+
+    int offset = (dirent_num % SV_DIRENTS_PER_BLOCK); // which dirent within that block
     int byte_ind_of_dirent = offset * sizeof(dirent_t);
 
-    if (block > (inode->svi_un.svi_size + SV_BLOCK_SIZE - 1 ) / SV_BLOCK_SIZE){
+    // past the last dirent, or not pointing at the start of one
+    if (pos < 0 || pos >= inode->svi_un.svi_size || pos % sizeof(dirent_t) != 0) {
         return -1;
     }
 
     char buf[SV_BLOCK_SIZE];
     if (block < SV_NDIRECT_BLKS) {
-        read_disk_blocks(super_node->inode->svi_direct_blocks[block], buf);
+        read_disk_block(inode->svi_direct_blocks[block], buf);
     } else {
-        read_disk_blocks(super_node->inode->svi_indirect_blocks, buf);
-        long index_of_block = buf[block - SV_NDIRECT_BLKS]
-        read_disk_blocks(index_of_block, buf)
+        read_disk_block(inode->svi_indirect_block, buf);
+        long index_of_block = ((long *) buf)[block - SV_NDIRECT_BLKS];
+        read_disk_block(index_of_block, buf);
     }
 
-    *d = (dirent *) buf[byte_ind_of_dirent];
+    // buf dies when we return, so hand back a copy that outlives the call
+    static dirent_t ret;
+    ret = *(dirent_t *) &buf[byte_ind_of_dirent];
+    *d = &ret;
     return 0;
 }
 
@@ -564,7 +811,24 @@ long svfs_readdir(vnode_t *vnode, long pos, dirent_t **d) {
  *   - how do we access these helpers?
  */
 long svfs_read_pframe(vnode_t *vnode, long pagenum, pframe_t **pfp) {
-    read_disk_block
+    svfs_node_t *node = (svfs_node_t *) vnode;
+
+    long blkno;
+    if (pagenum < SV_NDIRECT_BLKS) {
+        blkno = node->inode.svi_direct_blocks[pagenum];
+    } else {
+        char ind[SV_BLOCK_SIZE];
+        read_disk_block(node->inode.svi_indirect_block, ind);
+        blkno = ((long *) ind)[pagenum - SV_NDIRECT_BLKS];
+    }
+    if (blkno == -1) {
+        *pfp = NULL;
+        return -1;
+    }
+
+    *pfp = (pframe_t *) page_alloc_n(2); // pframe = a page of bytes + header
+    (*pfp)->pf_pagenum = pagenum;
+    read_disk_block(blkno, (*pfp)->bytes);
     if (*pfp == NULL) {
         return -1;
     } 
@@ -578,6 +842,21 @@ long svfs_read_pframe(vnode_t *vnode, long pagenum, pframe_t **pfp) {
  * TODO: implement me!
  */
 long svfs_write_pframe(vnode_t *vnode, pframe_t *pf) {
-    write_disk_block
-    return -1;
+    svfs_node_t *node = (svfs_node_t *) vnode;
+    long pagenum = pf->pf_pagenum;
+
+    long blkno;
+    if (pagenum < SV_NDIRECT_BLKS) {
+        blkno = node->inode.svi_direct_blocks[pagenum];
+    } else {
+        char ind[SV_BLOCK_SIZE];
+        read_disk_block(node->inode.svi_indirect_block, ind);
+        blkno = ((long *) ind)[pagenum - SV_NDIRECT_BLKS];
+    }
+    if (blkno == -1) {
+        return -1;
+    }
+
+    write_disk_block(blkno, pf->bytes);
+    return 0;
 }

@@ -11,7 +11,7 @@
 #define SV_NFBLKS_PER_NODE 30 // artificially low to ensure everything fits
 #define SV_BLOCK_SIZE 4096
 #define SV_NDIRECT_BLKS 28
-#define SV_DIRENTS_PER_BLOCK (SV_BLOCK_SIZE / sizeof(svfs_dirent_t))
+#define SV_DIRENTS_PER_BLOCK (SV_BLOCK_SIZE / sizeof(dirent_t))
 #define SV_MAX_FILE_BLOCKS (SV_NDIRECT_BLOCKS + SV_NIDIRECT_BLOCKS)
 #define SV_MAX_FILE_SIZE (SV_MAX_FILE_BLOCKS * SV_BLOCK_SIZE)
 #define SV_MAGIC_NO 134

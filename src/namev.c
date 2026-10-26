@@ -6,17 +6,66 @@
  */
 long namev_lookup(vnode_t *dir, const char *name, long namelen,
                   vnode_t **out) {
-    we need to go to vnode ops -> lookup (gets all inputs)
+    // we need to go to vnode ops -> lookup (gets all inputs); files have no lookup
+    if (dir->vn_ops->lookup == NULL) {
+        return -1;
+    }
+    return dir->vn_ops->lookup(dir, name, namelen, out);
 }
 
 /*
  * TODO: implement me!
  */
 long namev_open(vnode_t *base, const char *path, vnode_t **res_vnode) {
-    return -1;
-    this is a traversal.
-    create a path that obeys this guy, point res_vnode to it. 
-    to create the path, mkdir if loopkup shows it isnt there otherwise mkdir each const char between the / and then in the last guy mknod. 
+    // absolute paths start at the root, relative paths start at base
+    vnode_t *cur = base;
+    if (path[0] == '/') {
+        cur = vfs_root_fs.fs_root;
+    }
+
+    long i = 0;
+    while (path[i] != '\0') {
+        // skip the '/' (or several) before the next name
+        while (path[i] == '/') {
+            i++;
+        }
+        if (path[i] == '\0') {
+            break; // path ended with a '/'
+        }
+
+        // only directories can hold names
+        if (cur->vn_mode != DIRECTORY) {
+            return -1;
+        }
+
+        // the next name runs until the next '/' or the end of the path
+        const char *name = &path[i];
+        long namelen = 0;
+        while (path[i] != '\0' && path[i] != '/') {
+            namelen++;
+            i++;
+        }
+        int is_last = (path[i] == '\0');
+
+        // step into that name, creating it if it isn't there:
+        // a directory along the way, a file at the end
+        vnode_t *next;
+        if (namev_lookup(cur, name, namelen, &next) < 0) {
+            long made;
+            if (is_last) {
+                made = cur->vn_ops->mknod(cur, name, namelen, &next);
+            } else {
+                made = cur->vn_ops->mkdir(cur, name, namelen, &next);
+            }
+            if (made < 0) {
+                return -1;
+            }
+        }
+        cur = next;
+    }
+
+    *res_vnode = cur;
+    return 0;
 }
 
 /*
@@ -24,21 +73,30 @@ long namev_open(vnode_t *base, const char *path, vnode_t **res_vnode) {
  */
 long namev_get_child(vnode_t *base, const char *name, long namelen,
                      vnode_t **out) {
-    //go through all of bases' children by finding the lookup  and then traverse through all of them and then end up returning out pointing to that 
-                        // do this for 1 level
-
+    // one level: the child is whatever lookup finds in base
+    return namev_lookup(base, name, namelen, out);
 }
 
 /*
  * TODO: implement me!
  */
 long namev_get_parent(vnode_t *base, vnode_t **out) {
-     vnode has a parent and then just return the parent? 
+    // every directory's ".." entry is its parent (root's ".." is root)
+    return namev_lookup(base, "..", 2, out);
 }
 
 /*
  * TODO: implement me!
  */
 long namev_is_descendent(vnode_t *a, vnode_t *b) {
-    // do this traversal to find if b is child of a. look through the a's dirrents (all of them ) and keep traversing till u either run out or find b 
+    // walk up from b through ".." until we hit a (yes) or the root (no)
+    vnode_t *cur = b;
+    while (cur != a) {
+        vnode_t *parent;
+        if (namev_get_parent(cur, &parent) < 0 || parent == cur) {
+            return 0; // reached root (or a file) without finding a
+        }
+        cur = parent;
+    }
+    return 1;
 }
