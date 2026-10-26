@@ -1,18 +1,9 @@
-// tests for fs-maker (instructions 2.4)
-// reads back the disk image and checks the superblock, inode free list,
-// and data block free list make sense.
-//
-// build + run from repo root:
-//   make test-fs-maker && ./bin/test-fs-maker
-
 #include <stdio.h>
 #include <string.h>
 
 #include "svfs.h"
 #include "sys/disk/disk.h"
 
-// layout: block 0 = superblock, blocks 1..32 = inodes (one per block),
-// blocks 33..160 = 128 data blocks
 #define NUM_INODES      32
 #define NUM_DATA_BLOCKS 128
 #define SUPER_IDX       0
@@ -32,9 +23,6 @@ static void check(int ok, const char *msg) {
     printf("  [%s] %s\n", ok ? "ok" : "FAIL", msg);
 }
 
-// the superblock only fits 30 free-block entries; the last one points to a
-// data block holding the rest. read that block back as an array of longs and
-// collect the valid data-block numbers (stop at the first 0 / bad entry).
 static long read_overflow(long blk, long *out) {
     char buf[FRAME_LEN];
     read_disk_block(blk, buf);
@@ -47,7 +35,6 @@ static long read_overflow(long blk, long *out) {
     return n;
 }
 
-// test 1: superblock reads back correctly
 static void test_super(void) {
     printf("superblock:\n");
     char buf[FRAME_LEN];
@@ -62,7 +49,6 @@ static void test_super(void) {
     check(sb->svs_version >= 1, "version set");
 }
 
-// test 2: free inodes chain to each other
 static void test_inode_list(void) {
     printf("inode free list:\n");
     char buf[FRAME_LEN];
@@ -89,8 +75,6 @@ static void test_inode_list(void) {
     check(count == NUM_INODES - 1, "31 free inodes (32 minus root)");
 }
 
-// test 3: free block list reaches every data block, using at least one
-// overflow block for the ones that don't fit in the superblock
 static void test_block_list(void) {
     printf("data block free list:\n");
     char buf[FRAME_LEN];
