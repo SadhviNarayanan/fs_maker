@@ -71,7 +71,7 @@ void write_disk_block(long frame_id, const char *buf) {
     char disk_name[MAX_DISK_NAME_LEN];
     get_disk_name(disk_name);
 
-    FILE *disk = fopen(disk_name, "r+"); // "w+" would truncate the whole image
+    FILE *disk = fopen(disk_name, "r+"); // "r+": "w+" would wipe the whole image
     if (!disk) {
         fprintf(stderr, "Could not open disk...\n");
         __builtin_trap();
@@ -80,7 +80,7 @@ void write_disk_block(long frame_id, const char *buf) {
     // move the cursor to the location in the disk
     fseek(disk, FRAME_LEN * frame_id, SEEK_SET);
 
-    long n = FRAME_LEN; // blocks are binary, strlen stops at the first 0 byte
+    long n = FRAME_LEN; // always a whole block (strlen would stop at the first 0 byte)
     long bytes_written = 0;
     long result;
     while (bytes_written < n &&
