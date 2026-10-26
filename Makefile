@@ -20,7 +20,7 @@ test-fs-maker: test/test-fs-maker.c sys/disk/disk.c
 
 # Objects the whole-file-system tests link against.
 FS_SRCS = src/svfs.c src/mobj.c src/namev.c src/vnode.c src/slab_allocator.c \
-          sys/disk/disk.c sys/mem/mem.c sys/cpu/cpu.c \
+          sys/disk/disk.c sys/mem/mem.c \
           util/list.c util/spinlock.c util/string.c
 
 # Build the section-6 whole-FS test driver. Requires the SVFS implementation to

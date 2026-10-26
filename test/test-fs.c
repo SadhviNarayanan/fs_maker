@@ -43,6 +43,7 @@ extern void exit(int status);
 #include "svfs.h"     /* pulls in vfs.h + vnode.h: svfs_init, fs_t, vnode_t */
 #include "mobj.h"     /* mobj_flush                                        */
 #include "dirent.h"   /* dirent_t                                          */
+#include "slab_allocator.h" /* mem_init, slab_init                         */
 
 #define MAX_FILE_BYTES (64 * 1024)   /* plenty for test payloads */
 
@@ -77,6 +78,9 @@ static void write_host_file(const char *path, const char *buf, long n) {
  * the persistence test meaningful.
  */
 static vnode_t *mount_fs(void) {
+    /* The kernel sets up memory before the file system; we stand in for it. */
+    if (mem_init() != 0) die("mem_init failed");
+    slab_init();
     svfs_init();
     vnode_t *root = vfs_root_fs.fs_root;
     if (!root) die("svfs_init did not set a root vnode");

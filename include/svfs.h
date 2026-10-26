@@ -73,9 +73,9 @@ long svfs_find_dirent(svfs_node_t *dir, const char *name, long namelen,
 
 void svfs_read_vnode(fs_t *fs, vnode_t *vn);
 
-long svfs_read(vnode_t *vnode, long pos, void *buf, long len);
+long svfs_read(vnode_t *vnode, long pos, char *buf, long len);
 
-long svfs_write(vnode_t *vnode, long pos, const void *buf,
+long svfs_write(vnode_t *vnode, long pos, const char *buf,
                           long len);
 
 long svfs_mknod(vnode_t *dir, const char *name, long namelen, vnode_t **out);

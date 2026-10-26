@@ -17,12 +17,12 @@ typedef struct vnode_ops {
     /*
      * Read the data assocaited with a file
      */
-    long (*read)(struct vnode *file, long pos, void *buf, long count);
+    long (*read)(struct vnode *file, long pos, char *buf, long count);
 
     /*
      * Write the provided data to a file
      */
-    long (*write)(struct vnode *file, long pos, const void *buf, long count);
+    long (*write)(struct vnode *file, long pos, const char *buf, long count);
 
     /*
      * Create a new regular file
