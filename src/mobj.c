@@ -25,6 +25,7 @@ void mobj_create(mobj_t *o, mobj_ops_t *ops) {
  *   - in this function, where do we search for frame?
  *   - if we don't find the frame, set the pfp to NULL
  */
+ // just checks in cache in memory
 void mobj_find_pframe(mobj_t *o, long pagenum, pframe_t **pfp) {
     *pfp = NULL;
     spinlock_lock(&o->mo_mutex);
@@ -47,12 +48,14 @@ void mobj_find_pframe(mobj_t *o, long pagenum, pframe_t **pfp) {
  *   - we have access to a function to read the pframe from disk!
  *   - check how we get data from disk in sys/disk/disk.{h,c}...
  */
+ // calls find pframe
+ // if that doesnt work out, it calls mobj readpframe
 void mobj_get_pframe(mobj_t *o, long pagenum, pframe_t **pfp) {
 
     mobj_find_pframe(o, pagenum, pfp);
     if (*pfp == NULL) {
         spinlock_lock(&o->mo_mutex);
-        read_disk_block(pagenum, *pfp->bytes);
+        mobj->mobj_ops->readpframe(...)
         
         list_link_init(*pfp->pf_link, *pfp);
         list_insert_back(&o->mo_pframes, *pfp->pf_link);
@@ -197,6 +200,6 @@ void mobj_flush(mobj_t *o) {
         if (pfp == NULL) {
             return;
         }
-        write_disk_block(pfp->pf_pagenum, pfp->bytes);
+        mobj->mobj_ops->write_pframe(...)
     }
 }

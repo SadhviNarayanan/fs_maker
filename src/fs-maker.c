@@ -20,7 +20,7 @@ void main(void) {
     // init spuer blocks 
 
     for ( i = i; i<NUM_BOOT_BLOCKS + SUPER_BLOCKS; ++i){
-        (* svfs_super_t) super_block = (svfs_super_t) disk[i];
+        svfs_super_t *super_block = (svfs_super_t *) disk[i];
 
         super_block->svs_magic = SV_MAGIC_NO;
         super_block->svs_free_inode = NUM_BOOT_BLOCKS + SUPER_BLOCKS;
