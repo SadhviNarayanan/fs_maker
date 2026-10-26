@@ -33,9 +33,11 @@ test-fs: test/test-fs.c $(FS_SRCS)
 test-fs-syntax: test/test-fs.c
 	$(CC) $(CFLAGS) -fsyntax-only test/test-fs.c
 
-# Run all four section-6 scenarios end to end.
-check-fs: test-fs
-	bash test/run-fs-tests.sh
+# Build a fresh image, then run all four whole-FS tests.
+check-fs: test-fs fs-maker
+	make empty-iso
+	./bin/fs-maker
+	./bin/test-fs
 
 clean:
 	rm -f bin/*

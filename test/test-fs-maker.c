@@ -8,9 +8,9 @@
 #define NUM_DATA_BLOCKS 128
 #define SUPER_IDX       0
 #define INODE_START     1
-#define INODE_END       (INODE_START + NUM_INODES)   // 33
-#define DATA_START      INODE_END                    // 33
-#define DATA_END        (DATA_START + NUM_DATA_BLOCKS) // 161
+#define INODE_END       (INODE_START + NUM_INODES)
+#define DATA_START      INODE_END
+#define DATA_END        (DATA_START + NUM_DATA_BLOCKS)
 
 static int is_inode(long b) { return b >= INODE_START && b < INODE_END; }
 static int is_data(long b)  { return b >= DATA_START  && b < DATA_END;  }
@@ -84,18 +84,16 @@ static void test_block_list(void) {
     int seen[NUM_DATA_BLOCKS] = {0};
     long free_blocks = 0;
 
-    // first 29 entries are plain free blocks
     for (int i = 0; i < SV_NFBLKS_PER_NODE - 1; i++) {
         long b = sb->svs_free_blocks[i];
         if (is_data(b)) { seen[b - DATA_START]++; free_blocks++; }
     }
 
-    // last entry points to the overflow block
     long overflow = sb->svs_free_blocks[SV_NFBLKS_PER_NODE - 1];
     check(is_data(overflow), "last superblock entry points to a data block");
 
     if (is_data(overflow)) {
-        seen[overflow - DATA_START]++;             // the overflow block is in use
+        seen[overflow - DATA_START]++;
         long extra[NUM_DATA_BLOCKS];
         long n = read_overflow(overflow, extra);
         check(n > 0, "overflow block lists more free blocks");
@@ -104,7 +102,6 @@ static void test_block_list(void) {
         }
     }
 
-    // root directory's data block is used, not free
     long root = sb->svs_root_inode;
     if (is_inode(root)) {
         read_disk_block(root, buf);
