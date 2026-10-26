@@ -1,7 +1,33 @@
+CC = cc
+CFLAGS = -std=c99 -Wall -Wextra -I include -I .
+
 empty-iso:
 	dd if=/dev/zero bs=4096 count=161 > sys/empty-fs.iso
 
-# TODO: add your compilation settings here!
+# Build the fs-maker section 2.4 tests. Reads the image named by config.cfg
+# through the provided disk interface. Run from the repo root:
+#   make test-fs-maker && ./bin/test-fs-maker
+test-fs-maker: test/test-fs-maker.c sys/disk/disk.c
+	$(CC) $(CFLAGS) test/test-fs-maker.c sys/disk/disk.c -o bin/test-fs-maker
+
+# Objects the whole-file-system tests link against.
+FS_SRCS = src/svfs.c src/mobj.c src/namev.c src/vnode.c src/slab_allocator.c \
+          sys/disk/disk.c sys/mem/mem.c sys/cpu/cpu.c \
+          util/list.c util/spinlock.c util/string.c
+
+# Build the section-6 whole-FS test driver. Requires the SVFS implementation to
+# compile; run the scenarios with `make check-fs`.
+test-fs: test/test-fs.c $(FS_SRCS)
+	$(CC) $(CFLAGS) test/test-fs.c $(FS_SRCS) -o bin/test-fs
+
+# Syntax-check the test driver against the public headers alone (no linking).
+# Works even while the implementation is incomplete.
+test-fs-syntax: test/test-fs.c
+	$(CC) $(CFLAGS) -fsyntax-only test/test-fs.c
+
+# Run all four section-6 scenarios end to end.
+check-fs: test-fs
+	bash test/run-fs-tests.sh
 
 clean:
 	rm -f bin/*
