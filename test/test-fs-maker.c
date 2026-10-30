@@ -4,6 +4,7 @@
 #include "svfs.h"
 #include "sys/disk/disk.h"
 
+// setting up our constants
 #define NUM_INODES      32
 #define NUM_DATA_BLOCKS 128
 #define SUPER_IDX       0
